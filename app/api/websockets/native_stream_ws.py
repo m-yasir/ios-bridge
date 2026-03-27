@@ -9,14 +9,12 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from app.core.logging import logger
 from app.services.native_stream_service import NativeStreamService
-from app.services.device_service import DeviceService
 from app.models.responses import VideoFrame
 
 
 class NativeStreamWebSocket:
-    def __init__(self, native_service: NativeStreamService, device_service: DeviceService):
+    def __init__(self, native_service: NativeStreamService):
         self.native_service = native_service
-        self.device_service = device_service
 
     async def handle_connection_managed(self, websocket: WebSocket):
         """Handle native stream WebSocket connection (managed — no websocket.accept())"""
@@ -31,7 +29,6 @@ class NativeStreamWebSocket:
             frame_count = 0
             fps_counter = []
             last_fps_update = time.time()
-            point_width, point_height = await self.device_service.get_point_dimensions()
 
             while True:
                 frame_data = self.native_service.get_frame(timeout=0.05)
@@ -44,6 +41,7 @@ class NativeStreamWebSocket:
                     fps_counter.append(current_time)
                     fps_counter = [t for t in fps_counter if current_time - t < 1.0]
                     current_fps = len(fps_counter)
+                    point_width, point_height = self.native_service.get_point_dimensions()
 
                     # Create video frame response (same model as video stream)
                     video_frame = VideoFrame(

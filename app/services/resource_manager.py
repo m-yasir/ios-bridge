@@ -16,6 +16,7 @@ from app.config.settings import settings
 from app.services.video_service import VideoService
 from app.services.fast_webrtc_service import FastWebRTCService
 from app.services.native_stream_service import NativeStreamService
+from app.services.wda_service import SimulatorWDAService
 
 class ResourceManager:
     """Manages video services and system resources efficiently for multiple users"""
@@ -25,6 +26,7 @@ class ResourceManager:
         self.video_services: Dict[str, VideoService] = {}
         self.webrtc_services: Dict[str, FastWebRTCService] = {}
         self.native_services: Dict[str, NativeStreamService] = {}
+        self.wda_services: Dict[str, SimulatorWDAService] = {}
         
         # Resource tracking
         self.service_clients: Dict[str, set] = defaultdict(set)
@@ -192,6 +194,21 @@ class ResourceManager:
 
         return self.native_services[udid]
 
+    async def get_wda_service(self, udid: str, client_id: str) -> SimulatorWDAService:
+        """Get or create a WDA service for the specified device"""
+
+        if udid not in self.wda_services:
+            logger.info(f"🕹️ Creating new SimulatorWDAService for device {udid}")
+            self.wda_services[udid] = SimulatorWDAService(udid)
+            self.metrics['services_created'] += 1
+
+        wda_key = f"wda_{udid}"
+        self.service_clients[wda_key].add(client_id)
+        self.service_last_used[wda_key] = time.time()
+        self.metrics['client_connections'] += 1
+
+        return self.wda_services[udid]
+
     async def release_native_service(self, udid: str, client_id: str):
         """Release a native stream service when client disconnects"""
 
@@ -206,6 +223,18 @@ class ResourceManager:
             if not self.service_clients[native_key]:
                 self.service_last_used[native_key] = time.time()
                 logger.info(f"🔄 NativeStreamService for {udid} marked for cleanup (no active clients)")
+
+    async def release_wda_service(self, udid: str, client_id: str):
+        """Release a WDA service when client disconnects"""
+
+        wda_key = f"wda_{udid}"
+        if wda_key in self.service_clients:
+            self.service_clients[wda_key].discard(client_id)
+            self.metrics['client_disconnections'] += 1
+
+            if not self.service_clients[wda_key]:
+                self.service_last_used[wda_key] = time.time()
+                logger.info(f"🔄 SimulatorWDAService for {udid} marked for cleanup (no active clients)")
 
     async def cleanup_idle_services(self):
         """Clean up services that have been idle for too long"""
@@ -237,6 +266,14 @@ class ResourceManager:
                 current_time - self.service_last_used[native_key] > self.idle_timeout):
 
                 services_to_cleanup.append(('native', udid))
+
+        for udid in list(self.wda_services.keys()):
+            wda_key = f"wda_{udid}"
+            if (wda_key in self.service_last_used and
+                not self.service_clients[wda_key] and
+                current_time - self.service_last_used[wda_key] > self.idle_timeout):
+
+                services_to_cleanup.append(('wda', udid))
 
         # Cleanup idle services
         for service_type, udid in services_to_cleanup:
@@ -292,6 +329,21 @@ class ResourceManager:
 
                 self.metrics['services_destroyed'] += 1
 
+            elif service_type == 'wda' and udid in self.wda_services:
+                logger.info(f"🧹 Cleaning up idle SimulatorWDAService for {udid}")
+
+                wda_service = self.wda_services[udid]
+                await wda_service.stop()
+                del self.wda_services[udid]
+
+                wda_key = f"wda_{udid}"
+                if wda_key in self.service_clients:
+                    del self.service_clients[wda_key]
+                if wda_key in self.service_last_used:
+                    del self.service_last_used[wda_key]
+
+                self.metrics['services_destroyed'] += 1
+
         except Exception as e:
             logger.error(f"❌ Error cleaning up {service_type} service for {udid}: {e}")
     
@@ -320,10 +372,17 @@ class ResourceManager:
             except Exception as e:
                 logger.error(f"Error stopping native stream service for {udid}: {e}")
 
+        for udid, wda_service in list(self.wda_services.items()):
+            try:
+                await wda_service.stop()
+            except Exception as e:
+                logger.error(f"Error stopping WDA service for {udid}: {e}")
+
         # Clear all tracking
         self.video_services.clear()
         self.webrtc_services.clear()
         self.native_services.clear()
+        self.wda_services.clear()
         self.service_clients.clear()
         self.service_last_used.clear()
         
@@ -351,6 +410,7 @@ class ResourceManager:
             'video_services': len(self.video_services),
             'webrtc_services': len(self.webrtc_services),
             'native_services': len(self.native_services),
+            'wda_services': len(self.wda_services),
             'total_clients': total_clients,
             'metrics': self.metrics.copy(),
             'memory': self.get_memory_usage()
@@ -413,6 +473,11 @@ class ResourceManager:
                         native_key = f"native_{udid}"
                         client_count = len(self.service_clients[native_key])
                         services_by_clients.append((client_count, 'native', udid))
+
+                    for udid in self.wda_services:
+                        wda_key = f"wda_{udid}"
+                        client_count = len(self.service_clients[wda_key])
+                        services_by_clients.append((client_count, 'wda', udid))
                     
                     # Sort by client count and cleanup services with fewer clients
                     services_by_clients.sort(key=lambda x: x[0])

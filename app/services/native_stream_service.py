@@ -154,6 +154,12 @@ class NativeStreamService:
         except Empty:
             return None
 
+    def get_point_dimensions(self) -> tuple[int, int]:
+        """Return logical point dimensions from the native capture header."""
+        if self.header:
+            return (self.header.virtual_width, self.header.virtual_height)
+        return (390, 844)
+
     def add_client(self, client):
         """Add a streaming client"""
         self.clients.append(client)
