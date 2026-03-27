@@ -1310,8 +1310,9 @@
             <div class="controls-section">
                 <h3>📱 Stream Mode</h3>
                 <div class="mode-toggle controls-grid">
+                    <button id="native-btn" onclick="switchMode('native')" class="active">⚡ Native Stream</button>
                     <button id="webrtc-btn" onclick="switchMode('webrtc')">🚀 WebRTC Stream</button>
-                    <button id="video-btn" onclick="switchMode('video')" class="active">🎥 WebSocket Stream</button>
+                    <button id="video-btn" onclick="switchMode('video')">🎥 WebSocket Stream</button>
                     <button id="screenshot-btn" onclick="switchMode('screenshot')">📷 Screenshot Mode</button>
                 </div>
             </div>
@@ -1693,9 +1694,10 @@
         const webrtcVideo = document.getElementById('webrtc-video');
         let currentWebRTCQuality = 'high';
 
-        let currentMode = 'video';
+        let currentMode = 'native';
         let videoWs = null;
         let screenshotWs = null;
+        let nativeWs = null;
         let controlWs = null;
 
         // WebRTC variables
@@ -1729,8 +1731,8 @@
         };
 
         // Coordinate systems
-        let pixelWidth = 0, pixelHeight = 0;
-        let pointWidth = 0, pointHeight = 0;
+        let pixelWidth = {{ session_info.stream_width or 0 }}, pixelHeight = {{ session_info.stream_height or 0 }};
+        let pointWidth = {{ session_info.device_width or 390 }}, pointHeight = {{ session_info.device_height or 844 }};
 
         // App management
         let installedApps = [];
@@ -1902,7 +1904,7 @@
         function init() {
             setupControlWebSocket();
             setupKeyboardShortcuts();
-            switchMode('video');
+            switchMode(currentMode);
             loadInstalledApps();
             loadAppsListState();
             // Initialize logs and location
@@ -2264,6 +2266,7 @@
                     }
                 }
                 switch (e.key) {
+                    case 'n': switchMode('native'); break;
                     case 'w': switchMode('webrtc'); break;
                     case 'v': switchMode('video'); break;
                     case 'c': switchMode('screenshot'); break;
@@ -2345,6 +2348,7 @@
             // Clean up existing connections
             if (videoWs) videoWs.close();
             if (screenshotWs) screenshotWs.close();
+            if (nativeWs) nativeWs.close();
             if (webrtcWs) webrtcWs.close();
             if (peerConnection) {
                 peerConnection.close();
@@ -2355,7 +2359,9 @@
             canvas.style.display = mode === 'webrtc' ? 'none' : 'block';
             webrtcVideo.style.display = mode === 'webrtc' ? 'block' : 'none';
 
-            if (mode === 'video') {
+            if (mode === 'native') {
+                setupNativeStream();
+            } else if (mode === 'video') {
                 setupHighPerformanceVideoStream();
             } else if (mode === 'screenshot') {
                 setupScreenshotMode();
@@ -2366,18 +2372,72 @@
 
         function updateModeButtonHighlight(currentMode) {
             // Remove active class from all mode buttons
+            document.getElementById('native-btn').classList.remove('active');
             document.getElementById('webrtc-btn').classList.remove('active');
             document.getElementById('video-btn').classList.remove('active');
             document.getElementById('screenshot-btn').classList.remove('active');
 
             // Add active class to current mode button
-            if (currentMode === 'webrtc') {
+            if (currentMode === 'native') {
+                document.getElementById('native-btn').classList.add('active');
+            } else if (currentMode === 'webrtc') {
                 document.getElementById('webrtc-btn').classList.add('active');
             } else if (currentMode === 'video') {
                 document.getElementById('video-btn').classList.add('active');
             } else if (currentMode === 'screenshot') {
                 document.getElementById('screenshot-btn').classList.add('active');
             }
+        }
+
+        function setupNativeStream() {
+            nativeWs = new WebSocket(`${wsProtocol}//${location.host}/ws/${SESSION_ID}/native`);
+
+            nativeWs.onopen = () => {
+                console.log('Native ScreenCaptureKit stream connected');
+                status.textContent = 'Native ScreenCaptureKit stream connected';
+                status.className = 'connected';
+                frameCount = 0;
+                frameDropCount = 0;
+                lastFrameTime = performance.now();
+                isProcessingFrame = false;
+            };
+
+            nativeWs.onclose = () => {
+                status.textContent = 'Native stream disconnected';
+                status.className = 'disconnected';
+            };
+
+            nativeWs.onmessage = (event) => {
+                if (isProcessingFrame) {
+                    frameDropCount++;
+                    return;
+                }
+
+                isProcessingFrame = true;
+
+                try {
+                    const now = performance.now();
+                    const data = JSON.parse(event.data);
+
+                    if (data.type === 'video_frame') {
+                        frameCount++;
+
+                        requestAnimationFrame(() => {
+                            processVideoFrame(data, now);
+                            isProcessingFrame = false;
+                        });
+                    }
+                } catch (error) {
+                    console.error('Native stream frame error:', error);
+                    isProcessingFrame = false;
+                }
+            };
+
+            nativeWs.onerror = (error) => {
+                console.error('Native stream WebSocket error:', error);
+                status.textContent = 'Native stream error - sim-capture binary may not be built. Check server logs.';
+                status.className = 'disconnected';
+            };
         }
 
         function setupHighPerformanceVideoStream() {
@@ -2593,16 +2653,22 @@
 
                 const tapX = Math.round((clickX / displayWidth) * pointWidth);
                 const tapY = Math.round((clickY / displayHeight) * pointHeight);
+                const tapData = { t: 'tap', x: tapX, y: tapY };
 
                 console.log(`Tap: Display(${Math.round(clickX)}, ${Math.round(clickY)}) -> Point(${tapX}, ${tapY})`);
 
-                if (currentMode === 'screenshot' && screenshotWs) {
-                    screenshotWs.send(JSON.stringify({ t: 'tap', x: tapX, y: tapY }));
-                } else if (currentMode === 'video' && controlWs) {
-                    controlWs.send(JSON.stringify({ t: 'tap', x: tapX, y: tapY }));
+                if (currentMode === 'screenshot' && screenshotWs?.readyState === WebSocket.OPEN) {
+                    screenshotWs.send(JSON.stringify(tapData));
+                    showTemporaryStatus(`Tapped: (${tapX}, ${tapY})`);
+                } else if (
+                    ['native', 'video'].includes(currentMode) &&
+                    controlWs?.readyState === WebSocket.OPEN
+                ) {
+                    controlWs.send(JSON.stringify(tapData));
+                    showTemporaryStatus(`Tapped: (${tapX}, ${tapY})`);
+                } else {
+                    showTemporaryStatus('Control connection not available');
                 }
-
-                showTemporaryStatus(`Tapped: (${tapX}, ${tapY})`);
             }
         }
 
@@ -2627,13 +2693,18 @@
                     duration: 0.3
                 };
 
-                if (currentMode === 'screenshot' && screenshotWs) {
+                if (currentMode === 'screenshot' && screenshotWs?.readyState === WebSocket.OPEN) {
                     screenshotWs.send(JSON.stringify(swipeData));
-                } else if (currentMode === 'video' && controlWs) {
+                    showTemporaryStatus(`Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`);
+                } else if (
+                    ['native', 'video'].includes(currentMode) &&
+                    controlWs?.readyState === WebSocket.OPEN
+                ) {
                     controlWs.send(JSON.stringify(swipeData));
+                    showTemporaryStatus(`Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`);
+                } else {
+                    showTemporaryStatus('Control connection not available');
                 }
-
-                showTemporaryStatus(`Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`);
             }
         }
 
@@ -3478,7 +3549,7 @@
         function init() {
             setupControlWebSocket();
             setupKeyboardShortcuts();
-            switchMode('video');
+            switchMode(currentMode);
             loadInstalledApps();
             loadAppsListState(); // Add this line
 
