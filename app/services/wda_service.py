@@ -48,8 +48,26 @@ class SimulatorWDAService:
 
     async def tap(self, x: int, y: int) -> bool:
         await self.ensure_ready()
-        payload = self._build_tap_actions(x, y)
-        await self._perform_actions(payload)
+        await self._request_json(
+            "POST",
+            f"/session/{self.session_id}/actions",
+            {
+                "actions": [
+                    {
+                        "type": "pointer",
+                        "id": "finger1",
+                        "parameters": {"pointerType": "touch"},
+                        "actions": [
+                            {"type": "pointerMove", "duration": 0, "x": x, "y": y},
+                            {"type": "pointerDown", "button": 0},
+                            {"type": "pause", "duration": 100},
+                            {"type": "pointerUp", "button": 0},
+                        ],
+                    }
+                ]
+            },
+            retry_on_invalid_session=True,
+        )
         logger.info(f"✅ WDA Tap: ({x}, {y}) on {self.udid}")
         return True
 
@@ -62,8 +80,33 @@ class SimulatorWDAService:
         duration: float = 0.2,
     ) -> bool:
         await self.ensure_ready()
-        payload = self._build_swipe_actions(start_x, start_y, end_x, end_y, duration)
-        await self._perform_actions(payload)
+        duration_ms = int(duration * 1000)
+        await self._request_json(
+            "POST",
+            f"/session/{self.session_id}/actions",
+            {
+                "actions": [
+                    {
+                        "type": "pointer",
+                        "id": "finger1",
+                        "parameters": {"pointerType": "touch"},
+                        "actions": [
+                            {"type": "pointerMove", "duration": 0, "x": start_x, "y": start_y},
+                            {"type": "pointerDown", "button": 0},
+                            {
+                                "type": "pointerMove",
+                                "duration": duration_ms,
+                                "origin": "viewport",
+                                "x": end_x,
+                                "y": end_y,
+                            },
+                            {"type": "pointerUp", "button": 0},
+                        ],
+                    }
+                ]
+            },
+            retry_on_invalid_session=True,
+        )
         logger.info(
             f"✅ WDA Swipe: ({start_x}, {start_y}) -> ({end_x}, {end_y}) on {self.udid}"
         )
@@ -94,7 +137,12 @@ class SimulatorWDAService:
 
     async def press_home(self) -> bool:
         await self.ensure_ready()
-        await self._request_json("POST", "/wda/homescreen", {}, retry_on_invalid_session=False)
+        await self._request_json(
+            "POST",
+            f"/session/{self.session_id}/wda/pressButton",
+            {"name": "home"},
+            retry_on_invalid_session=True,
+        )
         logger.info(f"✅ WDA Home button on {self.udid}")
         return True
 
@@ -130,6 +178,7 @@ class SimulatorWDAService:
         self._ensure_wda_project_exists()
         if not self._wda_app_path().exists():
             self._build_wda()
+        self._wait_for_simulator_boot()
         self._install_wda()
 
         self._start_wda_process()
@@ -236,14 +285,6 @@ class SimulatorWDAService:
             raise WDAError(f"WDA did not return a session id: {response}")
         return session_id
 
-    async def _perform_actions(self, payload: Dict[str, Any]) -> None:
-        await self._request_json(
-            "POST",
-            f"/session/{self.session_id}/actions",
-            payload,
-            retry_on_invalid_session=True,
-        )
-
     async def _get_active_element_id(self) -> str:
         response = await self._request_json(
             "GET",
@@ -309,53 +350,6 @@ class SimulatorWDAService:
         except json.JSONDecodeError as exc:
             raise WDAError(f"Invalid JSON from WDA {method} {url}: {exc}") from exc
 
-    @staticmethod
-    def _build_tap_actions(x: int, y: int) -> Dict[str, Any]:
-        return {
-            "actions": [
-                {
-                    "type": "pointer",
-                    "id": "finger1",
-                    "parameters": {"pointerType": "touch"},
-                    "actions": [
-                        {"type": "pointerMove", "duration": 0, "x": x, "y": y},
-                        {"type": "pointerDown", "button": 0},
-                        {"type": "pointerUp", "button": 0},
-                    ],
-                }
-            ]
-        }
-
-    @staticmethod
-    def _build_swipe_actions(
-        start_x: int,
-        start_y: int,
-        end_x: int,
-        end_y: int,
-        duration: float,
-    ) -> Dict[str, Any]:
-        move_duration_ms = max(int(duration * 1000), 1)
-        return {
-            "actions": [
-                {
-                    "type": "pointer",
-                    "id": "finger1",
-                    "parameters": {"pointerType": "touch"},
-                    "actions": [
-                        {"type": "pointerMove", "duration": 0, "x": start_x, "y": start_y},
-                        {"type": "pointerDown", "button": 0},
-                        {"type": "pause", "duration": 50},
-                        {
-                            "type": "pointerMove",
-                            "duration": move_duration_ms,
-                            "x": end_x,
-                            "y": end_y,
-                        },
-                        {"type": "pointerUp", "button": 0},
-                    ],
-                }
-            ]
-        }
 
     def _is_invalid_session_error(self, exc: WDAHTTPError) -> bool:
         body = exc.body.lower()
@@ -396,6 +390,12 @@ class SimulatorWDAService:
                 "WebDriverAgent project not found. Install Appium XCUITest so "
                 f"{project_path} exists, or set IOS_BRIDGE_WDA_DIR."
             )
+
+    def _wait_for_simulator_boot(self) -> None:
+        self._run_command(
+            ["xcrun", "simctl", "bootstatus", self.udid, "-b"],
+            "wait for simulator boot",
+        )
 
     def _project_path(self) -> Path:
         override = os.environ.get("IOS_BRIDGE_WDA_DIR")

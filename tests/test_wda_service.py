@@ -5,14 +5,17 @@ from app.services.wda_service import SimulatorWDAService, WDAHTTPError
 
 
 class WDAServiceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_tap_builds_w3c_actions_payload(self):
+    async def test_tap_uses_w3c_actions_endpoint(self):
         service = SimulatorWDAService("udid-1")
+        service.session_id = "session-1"
         service.ensure_ready = AsyncMock()
-        service._perform_actions = AsyncMock()
+        service._request_json = AsyncMock(return_value={})
 
         await service.tap(10, 20)
 
-        service._perform_actions.assert_awaited_once_with(
+        service._request_json.assert_awaited_once_with(
+            "POST",
+            "/session/session-1/actions",
             {
                 "actions": [
                     {
@@ -22,21 +25,26 @@ class WDAServiceTests(unittest.IsolatedAsyncioTestCase):
                         "actions": [
                             {"type": "pointerMove", "duration": 0, "x": 10, "y": 20},
                             {"type": "pointerDown", "button": 0},
+                            {"type": "pause", "duration": 100},
                             {"type": "pointerUp", "button": 0},
                         ],
                     }
                 ]
-            }
+            },
+            retry_on_invalid_session=True,
         )
 
-    async def test_swipe_builds_w3c_actions_payload(self):
+    async def test_swipe_uses_w3c_actions_endpoint(self):
         service = SimulatorWDAService("udid-1")
+        service.session_id = "session-1"
         service.ensure_ready = AsyncMock()
-        service._perform_actions = AsyncMock()
+        service._request_json = AsyncMock(return_value={})
 
         await service.swipe(1, 2, 30, 40, 0.3)
 
-        service._perform_actions.assert_awaited_once_with(
+        service._request_json.assert_awaited_once_with(
+            "POST",
+            "/session/session-1/actions",
             {
                 "actions": [
                     {
@@ -46,13 +54,19 @@ class WDAServiceTests(unittest.IsolatedAsyncioTestCase):
                         "actions": [
                             {"type": "pointerMove", "duration": 0, "x": 1, "y": 2},
                             {"type": "pointerDown", "button": 0},
-                            {"type": "pause", "duration": 50},
-                            {"type": "pointerMove", "duration": 300, "x": 30, "y": 40},
+                            {
+                                "type": "pointerMove",
+                                "duration": 300,
+                                "origin": "viewport",
+                                "x": 30,
+                                "y": 40,
+                            },
                             {"type": "pointerUp", "button": 0},
                         ],
                     }
                 ]
-            }
+            },
+            retry_on_invalid_session=True,
         )
 
     async def test_input_text_targets_active_element_value_endpoint(self):
@@ -71,8 +85,9 @@ class WDAServiceTests(unittest.IsolatedAsyncioTestCase):
             retry_on_invalid_session=True,
         )
 
-    async def test_press_home_uses_wda_homescreen_endpoint(self):
+    async def test_press_home_uses_wda_press_button_endpoint(self):
         service = SimulatorWDAService("udid-1")
+        service.session_id = "session-1"
         service.ensure_ready = AsyncMock()
         service._request_json = AsyncMock(return_value={})
 
@@ -80,9 +95,9 @@ class WDAServiceTests(unittest.IsolatedAsyncioTestCase):
 
         service._request_json.assert_awaited_once_with(
             "POST",
-            "/wda/homescreen",
-            {},
-            retry_on_invalid_session=False,
+            "/session/session-1/wda/pressButton",
+            {"name": "home"},
+            retry_on_invalid_session=True,
         )
 
     async def test_request_json_retries_with_new_session_path(self):
@@ -124,3 +139,36 @@ class WDAServiceTests(unittest.IsolatedAsyncioTestCase):
         build_wda.assert_not_called()
         install_wda.assert_not_called()
         start_wda_process.assert_not_called()
+
+    def test_ensure_ready_waits_for_simulator_boot_before_install_and_start(self):
+        service = SimulatorWDAService("udid-1")
+        events = []
+        fake_app_path = Mock()
+        fake_app_path.exists.return_value = True
+
+        with patch.object(service, "_reserve_port", return_value=8101):
+            with patch.object(service, "_ensure_wda_project_exists"):
+                with patch.object(service, "_wda_app_path", return_value=fake_app_path):
+                    with patch.object(
+                        service,
+                        "_wait_for_simulator_boot",
+                        side_effect=lambda: events.append("boot"),
+                    ):
+                        with patch.object(
+                            service,
+                            "_install_wda",
+                            side_effect=lambda: events.append("install"),
+                        ):
+                            with patch.object(
+                                service,
+                                "_start_wda_process",
+                                side_effect=lambda: events.append("start"),
+                            ):
+                                with patch.object(service, "_wait_for_status"):
+                                    with patch.object(
+                                        service, "_create_session", return_value="session-1"
+                                    ):
+                                        service._ensure_ready_blocking(False)
+
+        self.assertEqual(events, ["boot", "install", "start"])
+        self.assertEqual(service.session_id, "session-1")

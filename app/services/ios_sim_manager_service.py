@@ -143,7 +143,12 @@ class iOSSimulatorManager:
         success, output = self._run_command(command)
         
         if success:
-            self._wait_for_boot(udid)
+            bootstatus_success, bootstatus_output = self._run_command(
+                ['xcrun', 'simctl', 'bootstatus', udid, '-b']
+            )
+            if not bootstatus_success:
+                print(f"Failed to wait for simulator boot completion: {bootstatus_output}")
+                return False
             subprocess.Popen(['open', '-a', 'Simulator', '--args', '-CurrentDeviceUDID', udid])
             return True
         else:
@@ -1258,6 +1263,5 @@ class iOSSimulatorManager:
             'installed_apps': {bid: {'name': app.app_name, 'installed_at': app.installed_at} 
                             for bid, app in session.installed_apps.items()}
         }
-
 
 

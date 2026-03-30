@@ -155,9 +155,14 @@ class NativeStreamService:
             return None
 
     def get_point_dimensions(self) -> tuple[int, int]:
-        """Return logical point dimensions from the native capture header."""
+        """Return logical point dimensions from the native capture header.
+
+        sim-capture reports virtual dimensions as retina pixels (macOS window
+        size * 2).  iOS device points equal macOS logical points at Physical
+        Size, so we divide by 2 to get the coordinate space WDA expects.
+        """
         if self.header:
-            return (self.header.virtual_width, self.header.virtual_height)
+            return (self.header.virtual_width // 2, self.header.virtual_height // 2)
         return (390, 844)
 
     def add_client(self, client):
