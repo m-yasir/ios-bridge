@@ -1655,13 +1655,13 @@
                 <h3>🔘 Hardware Buttons</h3>
                 <div class="controls-grid">
                     <button onclick="pressButton('home')">🏠 Home</button>
-                    <button data-native-unsupported="true" onclick="pressButton('lock')">🔒 Lock</button>
-                    <button data-native-unsupported="true" onclick="pressButton('siri')">🎤 Siri</button>
-                    <button data-native-unsupported="true" onclick="pressButton('side-button')">📱 Side</button>
-                    <button data-native-unsupported="true" onclick="pressButton('apple-pay')">💳 Pay</button>
-                    <button data-native-unsupported="true" onclick="pressVolumeButton('up')">🔊 Vol+</button>
-                    <button data-native-unsupported="true" onclick="pressVolumeButton('down')">🔉 Vol-</button>
-                    <button data-native-unsupported="true" onclick="pressShakeButton()">📳 Shake</button>
+                    <button onclick="pressButton('lock')">🔒 Lock</button>
+                    <button onclick="pressButton('siri')">🎤 Siri</button>
+                    <button onclick="pressButton('side-button')">📱 Side</button>
+                    <button onclick="pressButton('apple-pay')">💳 Pay</button>
+                    <button onclick="pressVolumeButton('up')">🔊 Vol+</button>
+                    <button onclick="pressVolumeButton('down')">🔉 Vol-</button>
+                    <button onclick="pressShakeButton()">📳 Shake</button>
                 </div>
             </div>
 
@@ -1700,7 +1700,7 @@
         const webrtcVideo = document.getElementById('webrtc-video');
         let currentWebRTCQuality = 'high';
 
-        let currentMode = 'native';
+        let currentMode = 'webrtc';
         let videoWs = null;
         let screenshotWs = null;
         let nativeWs = null;
@@ -2334,38 +2334,17 @@
             };
         }
 
-        function isNativeWdaMode() {
-            return currentMode === 'native';
-        }
-
-        function withInputBackend(payload) {
-            if (isNativeWdaMode()) {
-                return { ...payload, input_backend: 'wda' };
-            }
-            return payload;
-        }
-
         function sendControlMessage(payload, successMessage) {
             if (controlWs?.readyState !== WebSocket.OPEN) {
                 showTemporaryStatus('Control connection not available');
                 return false;
             }
 
-            controlWs.send(JSON.stringify(withInputBackend(payload)));
+            controlWs.send(JSON.stringify(payload));
             if (successMessage) {
                 showTemporaryStatus(successMessage);
             }
             return true;
-        }
-
-        function updateNativeModeControlAvailability() {
-            const isNative = isNativeWdaMode();
-            document.querySelectorAll('[data-native-unsupported="true"]').forEach((button) => {
-                button.disabled = isNative;
-                button.title = isNative
-                    ? 'Unavailable in Native Stream while WDA input is active'
-                    : '';
-            });
         }
 
 
@@ -2374,7 +2353,6 @@
 
             // Update button highlighting
             updateModeButtonHighlight(mode);
-            updateNativeModeControlAvailability();
 
             // Show/hide WebRTC quality section
             const webrtcQualitySection = document.getElementById('webrtc-quality-section');
@@ -2654,37 +2632,35 @@
                 }
             };
         }
-        // Enhanced click/swipe handler (coordinate mapping preserved)
+        // Gesture detection: mousedown records start, mouseup decides tap vs swipe
+        const SWIPE_THRESHOLD = 10; // px — movement beyond this = swipe
+
         canvas.onmousedown = (ev) => {
             const rect = canvas.getBoundingClientRect();
             const clickX = ev.clientX - rect.left;
             const clickY = ev.clientY - rect.top;
-
-            if (swipeMode) {
-                swipeStart = { x: clickX, y: clickY };
-                canvas.style.cursor = 'grab';
-            } else {
-                handleTap(clickX, clickY);
-            }
+            swipeStart = { x: clickX, y: clickY };
         };
 
         canvas.onmouseup = (ev) => {
-            if (swipeMode && swipeStart) {
-                const rect = canvas.getBoundingClientRect();
-                const endX = ev.clientX - rect.left;
-                const endY = ev.clientY - rect.top;
+            if (!swipeStart) return;
+            const rect = canvas.getBoundingClientRect();
+            const endX = ev.clientX - rect.left;
+            const endY = ev.clientY - rect.top;
+            const dx = endX - swipeStart.x;
+            const dy = endY - swipeStart.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
 
+            if (distance > SWIPE_THRESHOLD) {
                 handleSwipe(swipeStart.x, swipeStart.y, endX, endY);
-                swipeStart = null;
-                canvas.style.cursor = 'crosshair';
+            } else {
+                handleTap(swipeStart.x, swipeStart.y);
             }
+            swipeStart = null;
         };
 
         canvas.onmouseleave = () => {
-            if (swipeMode) {
-                swipeStart = null;
-                canvas.style.cursor = 'crosshair';
-            }
+            swipeStart = null;
         };
 
         function handleTap(clickX, clickY) {
@@ -2801,11 +2777,6 @@
         }
 
         function pressButton(button) {
-            if (isNativeWdaMode() && button !== 'home') {
-                showTemporaryStatus(`${button} is unavailable in Native Stream`);
-                return;
-            }
-
             console.log(`Button pressed: ${button}`);
             sendControlMessage({ t: 'button', button: button }, `${button} button pressed`);
         }
@@ -2890,11 +2861,6 @@
         }
 
         async function pressVolumeButton(direction) {
-            if (isNativeWdaMode()) {
-                showTemporaryStatus(`Volume ${direction} is unavailable in Native Stream`);
-                return;
-            }
-
             try {
                 const resp = await fetch(`/debug/volume-${direction}`);
                 const result = await resp.json();
@@ -2910,11 +2876,6 @@
         }
 
         async function pressShakeButton() {
-            if (isNativeWdaMode()) {
-                showTemporaryStatus('Shake is unavailable in Native Stream');
-                return;
-            }
-
             try {
                 const resp = await fetch('/debug/shake');
                 const result = await resp.json();
@@ -2937,14 +2898,7 @@
             try {
                 // Create WebRTC connection with multiple ICE servers for better connectivity
                 peerConnection = new RTCPeerConnection({
-                    iceServers: [
-                        { urls: 'stun:stun.l.google.com:19302' },
-                        { urls: 'stun:stun1.l.google.com:19302' },
-                        { urls: 'stun:stun2.l.google.com:19302' },
-                        { urls: 'stun:stun.cloudflare.com:3478' },
-                        { urls: 'stun:openrelay.metered.ca:80' }
-                    ],
-                    iceCandidatePoolSize: 10,
+                    iceServers: [],
                     bundlePolicy: 'max-bundle',
                     rtcpMuxPolicy: 'require'
                 });
@@ -3054,12 +3008,10 @@
 
                         if (data.type === 'answer') {
                             console.log('🤝 Received WebRTC answer, setting remote description');
-                            const enhancedAnswer = enhanceSDPForQuality({
+                            await peerConnection.setRemoteDescription(new RTCSessionDescription({
                                 type: 'answer',
                                 sdp: data.sdp
-                            });
-
-                            await peerConnection.setRemoteDescription(new RTCSessionDescription(enhancedAnswer));
+                            }));
                             console.log('✅ WebRTC remote description set successfully');
                         } else if (data.type === 'ice-candidate') {
                             if (data.candidate) {
@@ -3185,43 +3137,38 @@
             webrtcVideo.onloadedmetadata = () => {
                 pixelWidth = webrtcVideo.videoWidth;
                 pixelHeight = webrtcVideo.videoHeight;
-                pointWidth = 390;  // Default iOS point width
-                pointHeight = 844; // Default iOS point height
+                // pointWidth/pointHeight already set from session_info at page load
 
                 updateWebRTCInfo();
             };
 
-            // Mouse events for WebRTC video
+            // Gesture detection: mousedown records start, mouseup decides tap vs swipe
             webrtcVideo.onmousedown = (ev) => {
                 const rect = webrtcVideo.getBoundingClientRect();
                 const clickX = ev.clientX - rect.left;
                 const clickY = ev.clientY - rect.top;
-
-                if (swipeMode) {
-                    swipeStart = { x: clickX, y: clickY };
-                    webrtcVideo.style.cursor = 'grab';
-                } else {
-                    handleWebRTCTap(clickX, clickY);
-                }
+                swipeStart = { x: clickX, y: clickY };
             };
 
             webrtcVideo.onmouseup = (ev) => {
-                if (swipeMode && swipeStart) {
-                    const rect = webrtcVideo.getBoundingClientRect();
-                    const endX = ev.clientX - rect.left;
-                    const endY = ev.clientY - rect.top;
+                if (!swipeStart) return;
+                const rect = webrtcVideo.getBoundingClientRect();
+                const endX = ev.clientX - rect.left;
+                const endY = ev.clientY - rect.top;
+                const dx = endX - swipeStart.x;
+                const dy = endY - swipeStart.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
 
+                if (distance > SWIPE_THRESHOLD) {
                     handleWebRTCSwipe(swipeStart.x, swipeStart.y, endX, endY);
-                    swipeStart = null;
-                    webrtcVideo.style.cursor = 'crosshair';
+                } else {
+                    handleWebRTCTap(swipeStart.x, swipeStart.y);
                 }
+                swipeStart = null;
             };
 
             webrtcVideo.onmouseleave = () => {
-                if (swipeMode) {
-                    swipeStart = null;
-                    webrtcVideo.style.cursor = 'crosshair';
-                }
+                swipeStart = null;
             };
 
             webrtcVideo.style.cursor = 'crosshair';
