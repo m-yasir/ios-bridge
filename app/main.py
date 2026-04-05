@@ -19,6 +19,7 @@ from app.api.websockets.control_ws import ControlWebSocket
 from app.api.websockets.video_ws import VideoWebSocket
 from app.api.websockets.screenshot_ws import ScreenshotWebSocket
 from app.api.websockets.webrtc_ws import WebRTCWebSocket
+from app.api.websockets.native_stream_ws import NativeStreamWebSocket
 from app.services.fast_webrtc_service import FastWebRTCService
 from app.services.connection_manager import connection_manager, managed_connection
 from app.services.resource_manager import resource_manager
@@ -144,6 +145,36 @@ async def webrtc_websocket(websocket: WebSocket, session_id: str):
         # Release WebRTC service when client disconnects
         if 'udid' in locals():
             await resource_manager.release_webrtc_service(udid, f"webrtc_ws_{session_id}")
+
+@app.websocket("/ws/{session_id}/native")
+async def native_websocket(websocket: WebSocket, session_id: str):
+    """Native Stream WebSocket endpoint (ScreenCaptureKit via sim-capture)"""
+    try:
+        # Validate session exists first
+        udid = session_manager.get_session_udid(session_id)
+        if not udid:
+            await websocket.accept()
+            await websocket.close(code=4004, reason="Session not found")
+            return
+
+        await websocket.accept()
+
+        # Use managed connection with rate limiting and tracking
+        client_ip = getattr(websocket.client, 'host', None) if websocket.client else None
+        async with managed_connection(session_id, "native_websocket", websocket, client_ip):
+            # Get managed native stream service from resource manager
+            native_service = await resource_manager.get_native_service(udid, f"native_ws_{session_id}")
+
+            native_ws = NativeStreamWebSocket(native_service)
+            await native_ws.handle_connection_managed(websocket)
+
+    except WebSocketDisconnect:
+        logger.info(f"Native Stream WebSocket disconnected for session: {session_id}")
+    except Exception as e:
+        logger.error(f"Native Stream WebSocket error for session {session_id}: {e}")
+    finally:
+        if 'udid' in locals():
+            await resource_manager.release_native_service(udid, f"native_ws_{session_id}")
 
 @app.websocket("/ws/{session_id}/screenshot")
 async def screenshot_websocket(websocket: WebSocket, session_id: str):

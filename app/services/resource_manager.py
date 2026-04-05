@@ -15,14 +15,16 @@ from app.core.logging import logger
 from app.config.settings import settings
 from app.services.video_service import VideoService
 from app.services.fast_webrtc_service import FastWebRTCService
+from app.services.native_stream_service import NativeStreamService
 
 class ResourceManager:
     """Manages video services and system resources efficiently for multiple users"""
     
     def __init__(self, max_memory_mb: int = None):
-        # Video service pools
+        # Service pools
         self.video_services: Dict[str, VideoService] = {}
         self.webrtc_services: Dict[str, FastWebRTCService] = {}
+        self.native_services: Dict[str, NativeStreamService] = {}
         
         # Resource tracking
         self.service_clients: Dict[str, set] = defaultdict(set)
@@ -151,17 +153,60 @@ class ResourceManager:
     
     async def release_webrtc_service(self, udid: str, client_id: str):
         """Release a WebRTC service when client disconnects"""
-        
+
         webrtc_key = f"webrtc_{udid}"
         if webrtc_key in self.service_clients:
             self.service_clients[webrtc_key].discard(client_id)
             self.metrics['client_disconnections'] += 1
-            
+
             # If no more clients, mark for potential cleanup
             if not self.service_clients[webrtc_key]:
                 self.service_last_used[webrtc_key] = time.time()
                 logger.info(f"🔄 FastWebRTCService for {udid} marked for cleanup (no active clients)")
-    
+
+    async def get_native_service(self, udid: str, client_id: str) -> NativeStreamService:
+        """Get or create a native stream service for the specified device"""
+
+        if udid not in self.native_services:
+            logger.info(f"⚡ Creating new NativeStreamService for device {udid}")
+
+            native_service = NativeStreamService(udid)
+            self.native_services[udid] = native_service
+            self.metrics['services_created'] += 1
+
+            # Start native capture (runs in thread to avoid blocking event loop
+            # since ensure_binary may clone+build on first use)
+            loop = asyncio.get_event_loop()
+            result = await loop.run_in_executor(None, native_service.start_capture)
+            if not result:
+                del self.native_services[udid]
+                raise Exception(f"Failed to start native stream capture for device {udid}")
+
+        # Track client usage
+        native_key = f"native_{udid}"
+        self.service_clients[native_key].add(client_id)
+        self.service_last_used[native_key] = time.time()
+        self.metrics['client_connections'] += 1
+
+        logger.debug(f"📊 NativeStreamService for {udid} now has {len(self.service_clients[native_key])} clients")
+
+        return self.native_services[udid]
+
+    async def release_native_service(self, udid: str, client_id: str):
+        """Release a native stream service when client disconnects"""
+
+        native_key = f"native_{udid}"
+        if native_key in self.service_clients:
+            self.service_clients[native_key].discard(client_id)
+            self.metrics['client_disconnections'] += 1
+
+            logger.debug(f"📊 NativeStreamService for {udid} now has {len(self.service_clients[native_key])} clients")
+
+            # If no more clients, mark for potential cleanup
+            if not self.service_clients[native_key]:
+                self.service_last_used[native_key] = time.time()
+                logger.info(f"🔄 NativeStreamService for {udid} marked for cleanup (no active clients)")
+
     async def cleanup_idle_services(self):
         """Clean up services that have been idle for too long"""
         current_time = time.time()
@@ -178,12 +223,21 @@ class ResourceManager:
         # Check WebRTC services
         for udid in list(self.webrtc_services.keys()):
             webrtc_key = f"webrtc_{udid}"
-            if (webrtc_key in self.service_last_used and 
+            if (webrtc_key in self.service_last_used and
                 not self.service_clients[webrtc_key] and
                 current_time - self.service_last_used[webrtc_key] > self.idle_timeout):
-                
+
                 services_to_cleanup.append(('webrtc', udid))
-        
+
+        # Check native stream services
+        for udid in list(self.native_services.keys()):
+            native_key = f"native_{udid}"
+            if (native_key in self.service_last_used and
+                not self.service_clients[native_key] and
+                current_time - self.service_last_used[native_key] > self.idle_timeout):
+
+                services_to_cleanup.append(('native', udid))
+
         # Cleanup idle services
         for service_type, udid in services_to_cleanup:
             await self._cleanup_service(service_type, udid)
@@ -208,20 +262,36 @@ class ResourceManager:
                 
             elif service_type == 'webrtc' and udid in self.webrtc_services:
                 logger.info(f"🧹 Cleaning up idle FastWebRTCService for {udid}")
-                
+
                 webrtc_service = self.webrtc_services[udid]
                 webrtc_service.stop_video_stream()
                 del self.webrtc_services[udid]
-                
+
                 # Clean up tracking
                 webrtc_key = f"webrtc_{udid}"
                 if webrtc_key in self.service_clients:
                     del self.service_clients[webrtc_key]
                 if webrtc_key in self.service_last_used:
                     del self.service_last_used[webrtc_key]
-                
+
                 self.metrics['services_destroyed'] += 1
-                
+
+            elif service_type == 'native' and udid in self.native_services:
+                logger.info(f"🧹 Cleaning up idle NativeStreamService for {udid}")
+
+                native_service = self.native_services[udid]
+                native_service.stop_capture()
+                del self.native_services[udid]
+
+                # Clean up tracking
+                native_key = f"native_{udid}"
+                if native_key in self.service_clients:
+                    del self.service_clients[native_key]
+                if native_key in self.service_last_used:
+                    del self.service_last_used[native_key]
+
+                self.metrics['services_destroyed'] += 1
+
         except Exception as e:
             logger.error(f"❌ Error cleaning up {service_type} service for {udid}: {e}")
     
@@ -242,10 +312,18 @@ class ResourceManager:
                 webrtc_service.stop_video_stream()
             except Exception as e:
                 logger.error(f"Error stopping WebRTC service for {udid}: {e}")
-        
+
+        # Stop all native stream services
+        for udid, native_service in list(self.native_services.items()):
+            try:
+                native_service.stop_capture()
+            except Exception as e:
+                logger.error(f"Error stopping native stream service for {udid}: {e}")
+
         # Clear all tracking
         self.video_services.clear()
         self.webrtc_services.clear()
+        self.native_services.clear()
         self.service_clients.clear()
         self.service_last_used.clear()
         
@@ -272,6 +350,7 @@ class ResourceManager:
         return {
             'video_services': len(self.video_services),
             'webrtc_services': len(self.webrtc_services),
+            'native_services': len(self.native_services),
             'total_clients': total_clients,
             'metrics': self.metrics.copy(),
             'memory': self.get_memory_usage()
@@ -329,7 +408,12 @@ class ResourceManager:
                         webrtc_key = f"webrtc_{udid}"
                         client_count = len(self.service_clients[webrtc_key])
                         services_by_clients.append((client_count, 'webrtc', udid))
-                    
+
+                    for udid in self.native_services:
+                        native_key = f"native_{udid}"
+                        client_count = len(self.service_clients[native_key])
+                        services_by_clients.append((client_count, 'native', udid))
+
                     # Sort by client count and cleanup services with fewer clients
                     services_by_clients.sort(key=lambda x: x[0])
                     

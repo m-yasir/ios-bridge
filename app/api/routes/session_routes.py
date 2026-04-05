@@ -32,7 +32,7 @@ async def get_configurations():
 async def create_session(device_type: str = Form(...), ios_version: str = Form(...)):
     """Create a new simulator session"""
     try:
-        session_id = session_manager.create_session(device_type, ios_version)
+        session_id = await session_manager.create_session(device_type, ios_version)
         session_info = session_manager.get_session_info(session_id)
         
         return {

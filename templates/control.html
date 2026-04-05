@@ -140,6 +140,12 @@
             transform: translateY(0);
         }
 
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none !important;
+        }
+
         .mode-toggle button {
             background-color: #28a745;
         }
@@ -1310,8 +1316,9 @@
             <div class="controls-section">
                 <h3>📱 Stream Mode</h3>
                 <div class="mode-toggle controls-grid">
+                    <button id="native-btn" onclick="switchMode('native')" class="active">⚡ Native Stream</button>
                     <button id="webrtc-btn" onclick="switchMode('webrtc')">🚀 WebRTC Stream</button>
-                    <button id="video-btn" onclick="switchMode('video')" class="active">🎥 WebSocket Stream</button>
+                    <button id="video-btn" onclick="switchMode('video')">🎥 WebSocket Stream</button>
                     <button id="screenshot-btn" onclick="switchMode('screenshot')">📷 Screenshot Mode</button>
                 </div>
             </div>
@@ -1693,9 +1700,10 @@
         const webrtcVideo = document.getElementById('webrtc-video');
         let currentWebRTCQuality = 'high';
 
-        let currentMode = 'video';
+        let currentMode = 'webrtc';
         let videoWs = null;
         let screenshotWs = null;
+        let nativeWs = null;
         let controlWs = null;
 
         // WebRTC variables
@@ -1729,8 +1737,8 @@
         };
 
         // Coordinate systems
-        let pixelWidth = 0, pixelHeight = 0;
-        let pointWidth = 0, pointHeight = 0;
+        let pixelWidth = {{ session_info.stream_width or 0 }}, pixelHeight = {{ session_info.stream_height or 0 }};
+        let pointWidth = {{ session_info.device_width or 390 }}, pointHeight = {{ session_info.device_height or 844 }};
 
         // App management
         let installedApps = [];
@@ -1902,7 +1910,7 @@
         function init() {
             setupControlWebSocket();
             setupKeyboardShortcuts();
-            switchMode('video');
+            switchMode(currentMode);
             loadInstalledApps();
             loadAppsListState();
             // Initialize logs and location
@@ -2264,6 +2272,7 @@
                     }
                 }
                 switch (e.key) {
+                    case 'n': switchMode('native'); break;
                     case 'w': switchMode('webrtc'); break;
                     case 'v': switchMode('video'); break;
                     case 'c': switchMode('screenshot'); break;
@@ -2325,6 +2334,19 @@
             };
         }
 
+        function sendControlMessage(payload, successMessage) {
+            if (controlWs?.readyState !== WebSocket.OPEN) {
+                showTemporaryStatus('Control connection not available');
+                return false;
+            }
+
+            controlWs.send(JSON.stringify(payload));
+            if (successMessage) {
+                showTemporaryStatus(successMessage);
+            }
+            return true;
+        }
+
 
         function switchMode(mode) {
             currentMode = mode;
@@ -2345,6 +2367,7 @@
             // Clean up existing connections
             if (videoWs) videoWs.close();
             if (screenshotWs) screenshotWs.close();
+            if (nativeWs) nativeWs.close();
             if (webrtcWs) webrtcWs.close();
             if (peerConnection) {
                 peerConnection.close();
@@ -2355,7 +2378,9 @@
             canvas.style.display = mode === 'webrtc' ? 'none' : 'block';
             webrtcVideo.style.display = mode === 'webrtc' ? 'block' : 'none';
 
-            if (mode === 'video') {
+            if (mode === 'native') {
+                setupNativeStream();
+            } else if (mode === 'video') {
                 setupHighPerformanceVideoStream();
             } else if (mode === 'screenshot') {
                 setupScreenshotMode();
@@ -2366,18 +2391,72 @@
 
         function updateModeButtonHighlight(currentMode) {
             // Remove active class from all mode buttons
+            document.getElementById('native-btn').classList.remove('active');
             document.getElementById('webrtc-btn').classList.remove('active');
             document.getElementById('video-btn').classList.remove('active');
             document.getElementById('screenshot-btn').classList.remove('active');
 
             // Add active class to current mode button
-            if (currentMode === 'webrtc') {
+            if (currentMode === 'native') {
+                document.getElementById('native-btn').classList.add('active');
+            } else if (currentMode === 'webrtc') {
                 document.getElementById('webrtc-btn').classList.add('active');
             } else if (currentMode === 'video') {
                 document.getElementById('video-btn').classList.add('active');
             } else if (currentMode === 'screenshot') {
                 document.getElementById('screenshot-btn').classList.add('active');
             }
+        }
+
+        function setupNativeStream() {
+            nativeWs = new WebSocket(`${wsProtocol}//${location.host}/ws/${SESSION_ID}/native`);
+
+            nativeWs.onopen = () => {
+                console.log('Native ScreenCaptureKit stream connected');
+                status.textContent = 'Native ScreenCaptureKit stream connected';
+                status.className = 'connected';
+                frameCount = 0;
+                frameDropCount = 0;
+                lastFrameTime = performance.now();
+                isProcessingFrame = false;
+            };
+
+            nativeWs.onclose = () => {
+                status.textContent = 'Native stream disconnected';
+                status.className = 'disconnected';
+            };
+
+            nativeWs.onmessage = (event) => {
+                if (isProcessingFrame) {
+                    frameDropCount++;
+                    return;
+                }
+
+                isProcessingFrame = true;
+
+                try {
+                    const now = performance.now();
+                    const data = JSON.parse(event.data);
+
+                    if (data.type === 'video_frame') {
+                        frameCount++;
+
+                        requestAnimationFrame(() => {
+                            processVideoFrame(data, now);
+                            isProcessingFrame = false;
+                        });
+                    }
+                } catch (error) {
+                    console.error('Native stream frame error:', error);
+                    isProcessingFrame = false;
+                }
+            };
+
+            nativeWs.onerror = (error) => {
+                console.error('Native stream WebSocket error:', error);
+                status.textContent = 'Native stream error - sim-capture binary may not be built. Check server logs.';
+                status.className = 'disconnected';
+            };
         }
 
         function setupHighPerformanceVideoStream() {
@@ -2553,37 +2632,35 @@
                 }
             };
         }
-        // Enhanced click/swipe handler (coordinate mapping preserved)
+        // Gesture detection: mousedown records start, mouseup decides tap vs swipe
+        const SWIPE_THRESHOLD = 10; // px — movement beyond this = swipe
+
         canvas.onmousedown = (ev) => {
             const rect = canvas.getBoundingClientRect();
             const clickX = ev.clientX - rect.left;
             const clickY = ev.clientY - rect.top;
-
-            if (swipeMode) {
-                swipeStart = { x: clickX, y: clickY };
-                canvas.style.cursor = 'grab';
-            } else {
-                handleTap(clickX, clickY);
-            }
+            swipeStart = { x: clickX, y: clickY };
         };
 
         canvas.onmouseup = (ev) => {
-            if (swipeMode && swipeStart) {
-                const rect = canvas.getBoundingClientRect();
-                const endX = ev.clientX - rect.left;
-                const endY = ev.clientY - rect.top;
+            if (!swipeStart) return;
+            const rect = canvas.getBoundingClientRect();
+            const endX = ev.clientX - rect.left;
+            const endY = ev.clientY - rect.top;
+            const dx = endX - swipeStart.x;
+            const dy = endY - swipeStart.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
 
+            if (distance > SWIPE_THRESHOLD) {
                 handleSwipe(swipeStart.x, swipeStart.y, endX, endY);
-                swipeStart = null;
-                canvas.style.cursor = 'crosshair';
+            } else {
+                handleTap(swipeStart.x, swipeStart.y);
             }
+            swipeStart = null;
         };
 
         canvas.onmouseleave = () => {
-            if (swipeMode) {
-                swipeStart = null;
-                canvas.style.cursor = 'crosshair';
-            }
+            swipeStart = null;
         };
 
         function handleTap(clickX, clickY) {
@@ -2593,16 +2670,16 @@
 
                 const tapX = Math.round((clickX / displayWidth) * pointWidth);
                 const tapY = Math.round((clickY / displayHeight) * pointHeight);
+                const tapData = { t: 'tap', x: tapX, y: tapY };
 
                 console.log(`Tap: Display(${Math.round(clickX)}, ${Math.round(clickY)}) -> Point(${tapX}, ${tapY})`);
 
-                if (currentMode === 'screenshot' && screenshotWs) {
-                    screenshotWs.send(JSON.stringify({ t: 'tap', x: tapX, y: tapY }));
-                } else if (currentMode === 'video' && controlWs) {
-                    controlWs.send(JSON.stringify({ t: 'tap', x: tapX, y: tapY }));
+                if (currentMode === 'screenshot' && screenshotWs?.readyState === WebSocket.OPEN) {
+                    screenshotWs.send(JSON.stringify(tapData));
+                    showTemporaryStatus(`Tapped: (${tapX}, ${tapY})`);
+                } else if (['native', 'video'].includes(currentMode)) {
+                    sendControlMessage(tapData, `Tapped: (${tapX}, ${tapY})`);
                 }
-
-                showTemporaryStatus(`Tapped: (${tapX}, ${tapY})`);
             }
         }
 
@@ -2627,13 +2704,15 @@
                     duration: 0.3
                 };
 
-                if (currentMode === 'screenshot' && screenshotWs) {
+                if (currentMode === 'screenshot' && screenshotWs?.readyState === WebSocket.OPEN) {
                     screenshotWs.send(JSON.stringify(swipeData));
-                } else if (currentMode === 'video' && controlWs) {
-                    controlWs.send(JSON.stringify(swipeData));
+                    showTemporaryStatus(`Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`);
+                } else if (['native', 'video'].includes(currentMode)) {
+                    sendControlMessage(
+                        swipeData,
+                        `Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`
+                    );
                 }
-
-                showTemporaryStatus(`Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`);
             }
         }
 
@@ -2694,37 +2773,20 @@
                 end_y: endY,
                 duration: 0.3
             };
-            // Send swipe regardless of mode - always use control WebSocket
-            if (controlWs) {
-                controlWs.send(JSON.stringify(swipeData));
-                showTemporaryStatus(`Quick swipe ${direction} performed`);
-            } else {
-                showTemporaryStatus(`Control connection not available`);
-            }
+            sendControlMessage(swipeData, `Quick swipe ${direction} performed`);
         }
 
         function pressButton(button) {
-            // Send button press regardless of mode - always use control WebSocket
             console.log(`Button pressed: ${button}`);
-            if (controlWs) {
-                controlWs.send(JSON.stringify({ t: 'button', button: button }));
-                showTemporaryStatus(`${button} button pressed`);
-            } else {
-                showTemporaryStatus(`Control connection not available`);
-            }
+            sendControlMessage({ t: 'button', button: button }, `${button} button pressed`);
         }
 
         function sendText() {
             const text = textInput.value.trim();
             if (!text) return;
 
-            // Send text regardless of mode - always use control WebSocket  
-            if (controlWs) {
-                controlWs.send(JSON.stringify({ t: 'text', text: text }));
-                showTemporaryStatus(`Text sent: "${text}"`);
+            if (sendControlMessage({ t: 'text', text: text }, `Text sent: "${text}"`)) {
                 textInput.value = '';
-            } else {
-                showTemporaryStatus(`Control connection not available`);
             }
         }
 
@@ -2735,7 +2797,8 @@
         function showTemporaryStatus(message) {
             const oldText = status.textContent;
             const modePrefix = currentMode === 'webrtc' ? '🚀 ' :
-                currentMode === 'video' ? '🎥 ' : '📷 ';
+                currentMode === 'video' ? '🎥 ' :
+                currentMode === 'native' ? '⚡ ' : '📷 ';
             status.textContent = modePrefix + message;
             setTimeout(() => {
                 if (status.textContent === modePrefix + message) {
@@ -2791,18 +2854,10 @@
             const centerX = Math.round(pointWidth / 2);
             const centerY = Math.round(pointHeight / 2);
 
-            try {
-                const resp = await fetch(`/debug/tap/${centerX}/${centerY}`);
-                const result = await resp.json();
-
-                if (result.success) {
-                    showTemporaryStatus(`Test tap successful at (${centerX}, ${centerY})`);
-                } else {
-                    showTemporaryStatus(`Test tap failed: ${result.stderr}`);
-                }
-            } catch (error) {
-                showTemporaryStatus('Test tap failed');
-            }
+            sendControlMessage(
+                { t: 'tap', x: centerX, y: centerY },
+                `Test tap sent to (${centerX}, ${centerY})`
+            );
         }
 
         async function pressVolumeButton(direction) {
@@ -2843,14 +2898,7 @@
             try {
                 // Create WebRTC connection with multiple ICE servers for better connectivity
                 peerConnection = new RTCPeerConnection({
-                    iceServers: [
-                        { urls: 'stun:stun.l.google.com:19302' },
-                        { urls: 'stun:stun1.l.google.com:19302' },
-                        { urls: 'stun:stun2.l.google.com:19302' },
-                        { urls: 'stun:stun.cloudflare.com:3478' },
-                        { urls: 'stun:openrelay.metered.ca:80' }
-                    ],
-                    iceCandidatePoolSize: 10,
+                    iceServers: [],
                     bundlePolicy: 'max-bundle',
                     rtcpMuxPolicy: 'require'
                 });
@@ -2960,12 +3008,10 @@
 
                         if (data.type === 'answer') {
                             console.log('🤝 Received WebRTC answer, setting remote description');
-                            const enhancedAnswer = enhanceSDPForQuality({
+                            await peerConnection.setRemoteDescription(new RTCSessionDescription({
                                 type: 'answer',
                                 sdp: data.sdp
-                            });
-
-                            await peerConnection.setRemoteDescription(new RTCSessionDescription(enhancedAnswer));
+                            }));
                             console.log('✅ WebRTC remote description set successfully');
                         } else if (data.type === 'ice-candidate') {
                             if (data.candidate) {
@@ -3091,43 +3137,38 @@
             webrtcVideo.onloadedmetadata = () => {
                 pixelWidth = webrtcVideo.videoWidth;
                 pixelHeight = webrtcVideo.videoHeight;
-                pointWidth = 390;  // Default iOS point width
-                pointHeight = 844; // Default iOS point height
+                // pointWidth/pointHeight already set from session_info at page load
 
                 updateWebRTCInfo();
             };
 
-            // Mouse events for WebRTC video
+            // Gesture detection: mousedown records start, mouseup decides tap vs swipe
             webrtcVideo.onmousedown = (ev) => {
                 const rect = webrtcVideo.getBoundingClientRect();
                 const clickX = ev.clientX - rect.left;
                 const clickY = ev.clientY - rect.top;
-
-                if (swipeMode) {
-                    swipeStart = { x: clickX, y: clickY };
-                    webrtcVideo.style.cursor = 'grab';
-                } else {
-                    handleWebRTCTap(clickX, clickY);
-                }
+                swipeStart = { x: clickX, y: clickY };
             };
 
             webrtcVideo.onmouseup = (ev) => {
-                if (swipeMode && swipeStart) {
-                    const rect = webrtcVideo.getBoundingClientRect();
-                    const endX = ev.clientX - rect.left;
-                    const endY = ev.clientY - rect.top;
+                if (!swipeStart) return;
+                const rect = webrtcVideo.getBoundingClientRect();
+                const endX = ev.clientX - rect.left;
+                const endY = ev.clientY - rect.top;
+                const dx = endX - swipeStart.x;
+                const dy = endY - swipeStart.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
 
+                if (distance > SWIPE_THRESHOLD) {
                     handleWebRTCSwipe(swipeStart.x, swipeStart.y, endX, endY);
-                    swipeStart = null;
-                    webrtcVideo.style.cursor = 'crosshair';
+                } else {
+                    handleWebRTCTap(swipeStart.x, swipeStart.y);
                 }
+                swipeStart = null;
             };
 
             webrtcVideo.onmouseleave = () => {
-                if (swipeMode) {
-                    swipeStart = null;
-                    webrtcVideo.style.cursor = 'crosshair';
-                }
+                swipeStart = null;
             };
 
             webrtcVideo.style.cursor = 'crosshair';
@@ -3478,7 +3519,7 @@
         function init() {
             setupControlWebSocket();
             setupKeyboardShortcuts();
-            switchMode('video');
+            switchMode(currentMode);
             loadInstalledApps();
             loadAppsListState(); // Add this line
 

@@ -142,6 +142,12 @@
             transform: translateY(0);
         }
 
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none !important;
+        }
+
         .mode-toggle button {
             background-color: #28a745;
         }
@@ -346,8 +352,9 @@
             <div class="controls-section">
                 <h3>📱 Stream Mode</h3>
                 <div class="mode-toggle controls-grid">
+                    <button id="native-btn" onclick="switchMode('native')" class="active">⚡ Native Stream</button>
                     <button id="webrtc-btn" onclick="switchMode('webrtc')">🚀 WebRTC Stream</button>
-                    <button id="video-btn" onclick="switchMode('video')" class="active">🎥 WebSocket Stream</button>
+                    <button id="video-btn" onclick="switchMode('video')">🎥 WebSocket Stream</button>
                     <button id="screenshot-btn" onclick="switchMode('screenshot')">📷 Screenshot Mode</button>
                 </div>
             </div>
@@ -379,13 +386,13 @@
                 <h3>🔘 Hardware Buttons</h3>
                 <div class="controls-grid">
                     <button onclick="pressButton('home')">🏠 Home</button>
-                    <button onclick="pressButton('lock')">🔒 Lock</button>
-                    <button onclick="pressButton('siri')">🎤 Siri</button>
-                    <button onclick="pressButton('side-button')">📱 Side</button>
-                    <button onclick="pressButton('apple-pay')">💳 Pay</button>
-                    <button onclick="pressVolumeButton('up')">🔊 Vol+</button>
-                    <button onclick="pressVolumeButton('down')">🔉 Vol-</button>
-                    <button onclick="pressShakeButton()">📳 Shake</button>
+                    <button data-native-unsupported="true" onclick="pressButton('lock')">🔒 Lock</button>
+                    <button data-native-unsupported="true" onclick="pressButton('siri')">🎤 Siri</button>
+                    <button data-native-unsupported="true" onclick="pressButton('side-button')">📱 Side</button>
+                    <button data-native-unsupported="true" onclick="pressButton('apple-pay')">💳 Pay</button>
+                    <button data-native-unsupported="true" onclick="pressVolumeButton('up')">🔊 Vol+</button>
+                    <button data-native-unsupported="true" onclick="pressVolumeButton('down')">🔉 Vol-</button>
+                    <button data-native-unsupported="true" onclick="pressShakeButton()">📳 Shake</button>
                 </div>
             </div>
 
@@ -442,9 +449,10 @@
         let currentWebRTCQuality = 'high';
 
 
-        let currentMode = 'video';
+        let currentMode = 'native';
         let videoWs = null;
         let screenshotWs = null;
+        let nativeWs = null;
         let controlWs = null;
 
         // WebRTC variables
@@ -487,7 +495,7 @@
         function init() {
             setupControlWebSocket();
             setupKeyboardShortcuts();
-            switchMode('video');
+            switchMode(currentMode);
         }
 
 
@@ -496,6 +504,7 @@
                 if (e.target === textInput) return; // Don't interfere with text input
 
                 switch (e.key) {
+                    case 'n': switchMode('native'); break;
                     case 'w': switchMode('webrtc'); break;
                     case 'v': switchMode('video'); break;
                     case 'c': switchMode('screenshot'); break;
@@ -544,12 +553,47 @@
             };
         }
 
+        function isNativeWdaMode() {
+            return currentMode === 'native';
+        }
+
+        function withInputBackend(payload) {
+            if (isNativeWdaMode()) {
+                return { ...payload, input_backend: 'wda' };
+            }
+            return payload;
+        }
+
+        function sendControlMessage(payload, successMessage) {
+            if (controlWs?.readyState !== WebSocket.OPEN) {
+                showTemporaryStatus('Control connection not available');
+                return false;
+            }
+
+            controlWs.send(JSON.stringify(withInputBackend(payload)));
+            if (successMessage) {
+                showTemporaryStatus(successMessage);
+            }
+            return true;
+        }
+
+        function updateNativeModeControlAvailability() {
+            const isNative = isNativeWdaMode();
+            document.querySelectorAll('[data-native-unsupported="true"]').forEach((button) => {
+                button.disabled = isNative;
+                button.title = isNative
+                    ? 'Unavailable in Native Stream while WDA input is active'
+                    : '';
+            });
+        }
+
 
         function switchMode(mode) {
             currentMode = mode;
 
             // Update button highlighting
             updateModeButtonHighlight(mode);
+            updateNativeModeControlAvailability();
 
             // Show/hide WebRTC quality section
             const webrtcQualitySection = document.getElementById('webrtc-quality-section');
@@ -564,6 +608,7 @@
             // Clean up existing connections
             if (videoWs) videoWs.close();
             if (screenshotWs) screenshotWs.close();
+            if (nativeWs) nativeWs.close();
             if (webrtcWs) webrtcWs.close();
             if (peerConnection) {
                 peerConnection.close();
@@ -574,7 +619,9 @@
             canvas.style.display = mode === 'webrtc' ? 'none' : 'block';
             webrtcVideo.style.display = mode === 'webrtc' ? 'block' : 'none';
 
-            if (mode === 'video') {
+            if (mode === 'native') {
+                setupNativeStream();
+            } else if (mode === 'video') {
                 setupHighPerformanceVideoStream();
             } else if (mode === 'screenshot') {
                 setupScreenshotMode();
@@ -585,18 +632,72 @@
 
         function updateModeButtonHighlight(currentMode) {
             // Remove active class from all mode buttons
+            document.getElementById('native-btn').classList.remove('active');
             document.getElementById('webrtc-btn').classList.remove('active');
             document.getElementById('video-btn').classList.remove('active');
             document.getElementById('screenshot-btn').classList.remove('active');
 
             // Add active class to current mode button
-            if (currentMode === 'webrtc') {
+            if (currentMode === 'native') {
+                document.getElementById('native-btn').classList.add('active');
+            } else if (currentMode === 'webrtc') {
                 document.getElementById('webrtc-btn').classList.add('active');
             } else if (currentMode === 'video') {
                 document.getElementById('video-btn').classList.add('active');
             } else if (currentMode === 'screenshot') {
                 document.getElementById('screenshot-btn').classList.add('active');
             }
+        }
+
+        function setupNativeStream() {
+            nativeWs = new WebSocket(`${wsProtocol}//${location.host}/ws/native`);
+
+            nativeWs.onopen = () => {
+                console.log('Native ScreenCaptureKit stream connected');
+                status.textContent = 'Native ScreenCaptureKit stream connected';
+                status.className = 'connected';
+                frameCount = 0;
+                frameDropCount = 0;
+                lastFrameTime = performance.now();
+                isProcessingFrame = false;
+            };
+
+            nativeWs.onclose = () => {
+                status.textContent = 'Native stream disconnected';
+                status.className = 'disconnected';
+            };
+
+            nativeWs.onmessage = (event) => {
+                if (isProcessingFrame) {
+                    frameDropCount++;
+                    return;
+                }
+
+                isProcessingFrame = true;
+
+                try {
+                    const now = performance.now();
+                    const data = JSON.parse(event.data);
+
+                    if (data.type === 'video_frame') {
+                        frameCount++;
+
+                        requestAnimationFrame(() => {
+                            processVideoFrame(data, now);
+                            isProcessingFrame = false;
+                        });
+                    }
+                } catch (error) {
+                    console.error('Native stream frame error:', error);
+                    isProcessingFrame = false;
+                }
+            };
+
+            nativeWs.onerror = (error) => {
+                console.error('Native stream WebSocket error:', error);
+                status.textContent = 'Native stream error - sim-capture binary may not be built. Check server logs.';
+                status.className = 'disconnected';
+            };
         }
 
         function setupHighPerformanceVideoStream() {
@@ -811,16 +912,16 @@
 
                 const tapX = Math.round((clickX / displayWidth) * pointWidth);
                 const tapY = Math.round((clickY / displayHeight) * pointHeight);
+                const tapData = { t: 'tap', x: tapX, y: tapY };
 
                 console.log(`Tap: Display(${Math.round(clickX)}, ${Math.round(clickY)}) -> Point(${tapX}, ${tapY})`);
 
-                if (currentMode === 'screenshot' && screenshotWs) {
-                    screenshotWs.send(JSON.stringify({ t: 'tap', x: tapX, y: tapY }));
-                } else if (currentMode === 'video' && controlWs) {
-                    controlWs.send(JSON.stringify({ t: 'tap', x: tapX, y: tapY }));
+                if (currentMode === 'screenshot' && screenshotWs?.readyState === WebSocket.OPEN) {
+                    screenshotWs.send(JSON.stringify(tapData));
+                    showTemporaryStatus(`Tapped: (${tapX}, ${tapY})`);
+                } else if (['native', 'video'].includes(currentMode)) {
+                    sendControlMessage(tapData, `Tapped: (${tapX}, ${tapY})`);
                 }
-
-                showTemporaryStatus(`Tapped: (${tapX}, ${tapY})`);
             }
         }
 
@@ -845,13 +946,15 @@
                     duration: 0.3
                 };
 
-                if (currentMode === 'screenshot' && screenshotWs) {
+                if (currentMode === 'screenshot' && screenshotWs?.readyState === WebSocket.OPEN) {
                     screenshotWs.send(JSON.stringify(swipeData));
-                } else if (currentMode === 'video' && controlWs) {
-                    controlWs.send(JSON.stringify(swipeData));
+                    showTemporaryStatus(`Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`);
+                } else if (['native', 'video'].includes(currentMode)) {
+                    sendControlMessage(
+                        swipeData,
+                        `Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`
+                    );
                 }
-
-                showTemporaryStatus(`Swiped: (${startPointX}, ${startPointY}) → (${endPointX}, ${endPointY})`);
             }
         }
 
@@ -912,37 +1015,25 @@
                 end_y: endY,
                 duration: 0.3
             };
-            // Send swipe regardless of mode - always use control WebSocket
-            if (controlWs) {
-                controlWs.send(JSON.stringify(swipeData));
-                showTemporaryStatus(`Quick swipe ${direction} performed`);
-            } else {
-                showTemporaryStatus(`Control connection not available`);
-            }
+            sendControlMessage(swipeData, `Quick swipe ${direction} performed`);
         }
 
         function pressButton(button) {
-            // Send button press regardless of mode - always use control WebSocket
-            console.log(`Button pressed: ${button}`);
-            if (controlWs) {
-                controlWs.send(JSON.stringify({ t: 'button', button: button }));
-                showTemporaryStatus(`${button} button pressed`);
-            } else {
-                showTemporaryStatus(`Control connection not available`);
+            if (isNativeWdaMode() && button !== 'home') {
+                showTemporaryStatus(`${button} is unavailable in Native Stream`);
+                return;
             }
+
+            console.log(`Button pressed: ${button}`);
+            sendControlMessage({ t: 'button', button: button }, `${button} button pressed`);
         }
 
         function sendText() {
             const text = textInput.value.trim();
             if (!text) return;
 
-            // Send text regardless of mode - always use control WebSocket  
-            if (controlWs) {
-                controlWs.send(JSON.stringify({ t: 'text', text: text }));
-                showTemporaryStatus(`Text sent: "${text}"`);
+            if (sendControlMessage({ t: 'text', text: text }, `Text sent: "${text}"`)) {
                 textInput.value = '';
-            } else {
-                showTemporaryStatus(`Control connection not available`);
             }
         }
 
@@ -953,7 +1044,8 @@
         function showTemporaryStatus(message) {
             const oldText = status.textContent;
             const modePrefix = currentMode === 'webrtc' ? '🚀 ' :
-                currentMode === 'video' ? '🎥 ' : '📷 ';
+                currentMode === 'video' ? '🎥 ' :
+                currentMode === 'native' ? '⚡ ' : '📷 ';
             status.textContent = modePrefix + message;
             setTimeout(() => {
                 if (status.textContent === modePrefix + message) {
@@ -1009,21 +1101,18 @@
             const centerX = Math.round(pointWidth / 2);
             const centerY = Math.round(pointHeight / 2);
 
-            try {
-                const resp = await fetch(`/debug/tap/${centerX}/${centerY}`);
-                const result = await resp.json();
-
-                if (result.success) {
-                    showTemporaryStatus(`Test tap successful at (${centerX}, ${centerY})`);
-                } else {
-                    showTemporaryStatus(`Test tap failed: ${result.stderr}`);
-                }
-            } catch (error) {
-                showTemporaryStatus('Test tap failed');
-            }
+            sendControlMessage(
+                { t: 'tap', x: centerX, y: centerY },
+                `Test tap sent to (${centerX}, ${centerY})`
+            );
         }
 
         async function pressVolumeButton(direction) {
+            if (isNativeWdaMode()) {
+                showTemporaryStatus(`Volume ${direction} is unavailable in Native Stream`);
+                return;
+            }
+
             try {
                 const resp = await fetch(`/debug/volume-${direction}`);
                 const result = await resp.json();
@@ -1039,6 +1128,11 @@
         }
 
         async function pressShakeButton() {
+            if (isNativeWdaMode()) {
+                showTemporaryStatus('Shake is unavailable in Native Stream');
+                return;
+            }
+
             try {
                 const resp = await fetch('/debug/shake');
                 const result = await resp.json();

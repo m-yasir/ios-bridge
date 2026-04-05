@@ -326,15 +326,13 @@ class SessionManager:
         """Get available device types and iOS versions"""
         return self.ios_manager.list_available_configurations()
     
-    def create_session(self, device_type: str, ios_version: str) -> str:
+    async def create_session(self, device_type: str, ios_version: str) -> str:
         """Create a new simulator session"""
         session_id = self.ios_manager.start_simulator(device_type, ios_version)
         session = self.ios_manager.active_sessions[session_id]
         self.active_sessions[session_id] = session
-        
-        # Save to persistent storage
+
         self._save_sessions()
-        
         logger.info(f"Created session {session_id}: {device_type} iOS {ios_version}")
         return session_id
     
