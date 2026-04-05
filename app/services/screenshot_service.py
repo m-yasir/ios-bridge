@@ -31,7 +31,7 @@ class ScreenshotService:
             
         try:
             with SystemUtils.create_temp_file('.png') as temp_file:
-                cmd = ["idb", "screenshot", "--udid", self.udid, temp_file.name]
+                cmd = ["xcrun", "simctl", "io", self.udid, "screenshot", temp_file.name]
                 result = subprocess.run(
                     cmd, capture_output=True, 
                     timeout=settings.SCREENSHOT_TIMEOUT

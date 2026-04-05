@@ -328,36 +328,13 @@ class SessionManager:
     
     async def create_session(self, device_type: str, ios_version: str) -> str:
         """Create a new simulator session"""
-        from app.services.resource_manager import resource_manager
-
         session_id = self.ios_manager.start_simulator(device_type, ios_version)
         session = self.ios_manager.active_sessions[session_id]
         self.active_sessions[session_id] = session
 
-        wda_client_id = f"session_create_{session_id}"
-        wda_acquired = False
-        try:
-            wda_service = await resource_manager.get_wda_service(session.udid, wda_client_id)
-            wda_acquired = True
-            await wda_service.ensure_ready()
-
-            # Save to persistent storage only after WDA is ready.
-            self._save_sessions()
-
-            logger.info(f"Created session {session_id}: {device_type} iOS {ios_version}")
-            return session_id
-        except Exception:
-            logger.exception(
-                f"Session creation failed during WDA prewarm for {session_id} ({session.udid})"
-            )
-            cleanup_success = self.delete_session(session_id)
-            if not cleanup_success:
-                self.active_sessions.pop(session_id, None)
-                self.ios_manager.active_sessions.pop(session_id, None)
-            raise
-        finally:
-            if wda_acquired:
-                await resource_manager.release_wda_service(session.udid, wda_client_id)
+        self._save_sessions()
+        logger.info(f"Created session {session_id}: {device_type} iOS {ios_version}")
+        return session_id
     
     def get_session(self, session_id: str) -> Optional[SimulatorSession]:
         """Get session by ID"""

@@ -123,62 +123,14 @@ class SessionManagerCreateSessionTests(unittest.IsolatedAsyncioTestCase):
             pid=456,
         )
 
-    async def test_create_session_prewarms_wda_before_persisting(self):
+    async def test_create_session_persists(self):
         manager = self._make_manager()
         session = self._make_session()
         manager.ios_manager.start_simulator = Mock(return_value="session-1")
         manager.ios_manager.active_sessions["session-1"] = session
 
-        wda_service = types.SimpleNamespace(ensure_ready=AsyncMock())
-        fake_resource_manager_module = types.ModuleType("app.services.resource_manager")
-        fake_resource_manager_module.resource_manager = types.SimpleNamespace(
-            get_wda_service=AsyncMock(return_value=wda_service),
-            release_wda_service=AsyncMock(),
-        )
-
-        with patch.dict(sys.modules, {"app.services.resource_manager": fake_resource_manager_module}):
-            session_id = await manager.create_session("iPhone 15", "18.0")
+        session_id = await manager.create_session("iPhone 15", "18.0")
 
         self.assertEqual(session_id, "session-1")
         self.assertIs(manager.active_sessions["session-1"], session)
-        fake_resource_manager_module.resource_manager.get_wda_service.assert_awaited_once_with(
-            "udid-1", "session_create_session-1"
-        )
-        wda_service.ensure_ready.assert_awaited_once()
-        fake_resource_manager_module.resource_manager.release_wda_service.assert_awaited_once_with(
-            "udid-1", "session_create_session-1"
-        )
         manager._save_sessions.assert_called_once()
-
-    async def test_create_session_cleans_up_when_wda_prewarm_fails(self):
-        manager = self._make_manager()
-        session = self._make_session()
-        manager.ios_manager.start_simulator = Mock(return_value="session-1")
-        manager.ios_manager.active_sessions["session-1"] = session
-
-        wda_service = types.SimpleNamespace(
-            ensure_ready=AsyncMock(side_effect=RuntimeError("wda failed"))
-        )
-        fake_resource_manager_module = types.ModuleType("app.services.resource_manager")
-        fake_resource_manager_module.resource_manager = types.SimpleNamespace(
-            get_wda_service=AsyncMock(return_value=wda_service),
-            release_wda_service=AsyncMock(),
-        )
-
-        def cleanup_failed_session(session_id: str) -> bool:
-            manager.active_sessions.pop(session_id, None)
-            manager.ios_manager.active_sessions.pop(session_id, None)
-            return True
-
-        manager.delete_session = Mock(side_effect=cleanup_failed_session)
-
-        with patch.dict(sys.modules, {"app.services.resource_manager": fake_resource_manager_module}):
-            with self.assertRaisesRegex(RuntimeError, "wda failed"):
-                await manager.create_session("iPhone 15", "18.0")
-
-        manager.delete_session.assert_called_once_with("session-1")
-        fake_resource_manager_module.resource_manager.release_wda_service.assert_awaited_once_with(
-            "udid-1", "session_create_session-1"
-        )
-        manager._save_sessions.assert_not_called()
-        self.assertNotIn("session-1", manager.active_sessions)

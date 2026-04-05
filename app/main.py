@@ -164,8 +164,6 @@ async def native_websocket(websocket: WebSocket, session_id: str):
         async with managed_connection(session_id, "native_websocket", websocket, client_ip):
             # Get managed native stream service from resource manager
             native_service = await resource_manager.get_native_service(udid, f"native_ws_{session_id}")
-            native_wda_service = await resource_manager.get_wda_service(udid, f"native_wda_{session_id}")
-            await native_wda_service.ensure_ready()
 
             native_ws = NativeStreamWebSocket(native_service)
             await native_ws.handle_connection_managed(websocket)
@@ -177,7 +175,6 @@ async def native_websocket(websocket: WebSocket, session_id: str):
     finally:
         if 'udid' in locals():
             await resource_manager.release_native_service(udid, f"native_ws_{session_id}")
-            await resource_manager.release_wda_service(udid, f"native_wda_{session_id}")
 
 @app.websocket("/ws/{session_id}/screenshot")
 async def screenshot_websocket(websocket: WebSocket, session_id: str):

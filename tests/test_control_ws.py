@@ -8,59 +8,42 @@ fake_session_manager_module = types.ModuleType("app.services.session_manager")
 fake_session_manager_module.session_manager = types.SimpleNamespace()
 sys.modules.setdefault("app.services.session_manager", fake_session_manager_module)
 
-fake_resource_manager_module = types.ModuleType("app.services.resource_manager")
-fake_resource_manager_module.resource_manager = types.SimpleNamespace(
-    get_wda_service=AsyncMock(),
-    release_wda_service=AsyncMock(),
-)
-sys.modules.setdefault("app.services.resource_manager", fake_resource_manager_module)
-
 from app.api.websockets.control_ws import ControlWebSocket
 
 
 class ControlWebSocketTests(unittest.IsolatedAsyncioTestCase):
-    async def test_routes_default_tap_to_idb_device_service(self):
+    async def test_routes_tap_to_device_service(self):
         socket = ControlWebSocket()
         device_service = AsyncMock()
 
         await socket._handle_message(
             "session-1",
-            "udid-1",
             device_service,
             json.dumps({"t": "tap", "x": 10, "y": 20}),
         )
 
         device_service.tap.assert_awaited_once_with(10, 20)
 
-    async def test_routes_native_tap_to_wda_service(self):
+    async def test_routes_swipe_to_device_service(self):
         socket = ControlWebSocket()
         device_service = AsyncMock()
-        wda_service = AsyncMock()
-        socket._get_wda_service = AsyncMock(return_value=wda_service)
 
         await socket._handle_message(
             "session-1",
-            "udid-1",
             device_service,
-            json.dumps({"t": "tap", "x": 15, "y": 25, "input_backend": "wda"}),
+            json.dumps({"t": "swipe", "start_x": 10, "start_y": 20, "end_x": 30, "end_y": 40, "duration": 0.3}),
         )
 
-        socket._get_wda_service.assert_awaited_once_with("session-1", "udid-1")
-        wda_service.tap.assert_awaited_once_with(15, 25)
-        device_service.tap.assert_not_called()
+        device_service.swipe.assert_awaited_once_with(10, 20, 30, 40, 0.3)
 
-    async def test_routes_native_home_button_to_wda(self):
+    async def test_routes_button_to_device_service(self):
         socket = ControlWebSocket()
         device_service = AsyncMock()
-        wda_service = AsyncMock()
-        socket._get_wda_service = AsyncMock(return_value=wda_service)
 
         await socket._handle_message(
             "session-1",
-            "udid-1",
             device_service,
-            json.dumps({"t": "button", "button": "home", "input_backend": "wda"}),
+            json.dumps({"t": "button", "button": "home"}),
         )
 
-        wda_service.press_home.assert_awaited_once()
-        device_service.press_button.assert_not_called()
+        device_service.press_button.assert_awaited_once_with("home")

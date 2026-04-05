@@ -159,7 +159,7 @@ class NativeStreamService:
 
         sim-capture reports virtual dimensions as retina pixels (macOS window
         size * 2).  iOS device points equal macOS logical points at Physical
-        Size, so we divide by 2 to get the coordinate space WDA expects.
+        Size, so we divide by 2 to get the coordinate space idb expects.
         """
         if self.header:
             return (self.header.virtual_width // 2, self.header.virtual_height // 2)
